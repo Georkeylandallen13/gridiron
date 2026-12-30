@@ -1133,15 +1133,19 @@ function touchdown() {
 }
 
 // ---------------------------------------------------------------- camera
+const CAMV = { back: 5.4, h: 2.45, side: 0.35, ahead: 4.6, lookY: 1.4, fov: 52 };
+// the camera sits off the ball's shoulder and looks AT the ball, not past it, so the
+// man carrying is big in frame and the field runs away behind him
 function placeCam(dt) {
   const c = carrierEnt() || ents.o_qb;
-  const tz = S.phase === 'pre' ? S.los + 2 : c ? c.pos.z : S.los + 4;
-  const tx = S.phase === 'pre' ? 0 : c ? c.pos.x * 0.45 : 0;
-  camTarget.lerp(new THREE.Vector3(tx, 0, tz + 9), Math.min(1, dt * 3.2));
-  // broadcast: low, behind the ball, drifting with the play
-  const back = S.phase === 'pre' ? 13.2 : 12.4;
-  cam.position.set(camTarget.x * 0.55, 6.2, camTarget.z - back);
-  cam.lookAt(tx * 0.8, 1.5, tz + 4.2);
+  const tz = S.phase === 'pre' ? S.los : c ? c.pos.z : S.los;
+  const tx = S.phase === 'pre' ? 0 : c ? c.pos.x : 0;
+  camTarget.lerp(new THREE.Vector3(tx, 1.15, tz), Math.min(1, dt * 4.2));
+  const C = CAMV;
+  const back = S.phase === 'pre' ? C.back + 1.0 : C.back;
+  cam.position.set(camTarget.x + C.side, C.h, camTarget.z - back);
+  cam.lookAt(camTarget.x + C.side * 0.6, C.lookY, camTarget.z + C.ahead);
+  if (cam.fov !== C.fov) { cam.fov = C.fov; cam.updateProjectionMatrix(); }
 }
 
 // ---------------------------------------------------------------- menu
@@ -1183,5 +1187,7 @@ placeCam(0.016);
 requestAnimationFrame(tick);
 
 window.GRID = { S, ents, call, startPlay, snap, step, throwBall, bestTarget, PLAYBOOK, pin, laneRisk, ballState, nearestDef,
+  setCam: function (o) { for (const k in o) CAMV[k] = o[k]; },
+  proj: function (x, y, z) { const v = new THREE.Vector3(x, y, z).project(cam); return [(v.x * 0.5 + 0.5) * innerWidth, (1 - (v.y * 0.5 + 0.5)) * innerHeight, v.z]; },
   setCall: function (c, n) { call.cat = c; call.play = PLAYBOOK[c][n || 0]; } };
 </script></body></html>
