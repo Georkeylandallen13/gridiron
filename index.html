@@ -17,6 +17,9 @@ canvas{display:block;position:fixed;inset:0}
 #banner.on{opacity:1;transform:scale(1)}
 #banner small{display:block;font-size:14px;letter-spacing:3px;color:#fff;opacity:.8;margin-top:4px}
 .pad{position:absolute;bottom:calc(14px + env(safe-area-inset-bottom));pointer-events:auto}
+#recv{position:absolute;inset:0;pointer-events:none}
+.rv{position:absolute;transform:translate(-50%,-50%);width:34px;height:34px;border-radius:50%;background:#16e0a3;color:#04231a;font:800 17px/34px system-ui;text-align:center;box-shadow:0 0 0 2px rgba(0,0,0,.45);pointer-events:auto}
+.rv.dim{background:rgba(22,224,163,.35);color:rgba(4,35,26,.7)}
 #stick{left:calc(16px + env(safe-area-inset-left));width:126px;height:126px;border-radius:50%;background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.16)}
 #knob{position:absolute;left:50%;top:50%;width:54px;height:54px;margin:-27px 0 0 -27px;border-radius:50%;background:rgba(255,255,255,.26);border:1px solid rgba(255,255,255,.4)}
 #btns{right:calc(16px + env(safe-area-inset-right));display:flex;gap:10px;align-items:flex-end;background:rgba(8,14,18,.55);padding:8px;border-radius:16px;border:1px solid rgba(255,255,255,.1)}
@@ -46,6 +49,7 @@ canvas{display:block;position:fixed;inset:0}
   <div id="msg"></div>
   <div id="banner"></div>
   <div id="pow"><div id="powFill"></div></div>
+  <div id="recv"></div>
   <div id="stick" class="pad"><div id="knob"></div></div>
   <div id="btns" class="pad">
     <div class="b" id="bJuke">JUKE</div>
@@ -685,6 +689,53 @@ function bestTarget() {
   return best;
 }
 
+const RVMARK = { box: null, nodes: {}, keys: ['o_wr1', 'o_wr2', 'o_wr3', 'o_te'] };
+function initRecvUI() {
+  const box = el('recv');
+  if (!box) return;
+  RVMARK.box = box;
+  for (let i = 0; i < RVMARK.keys.length; i++) {
+    const d = document.createElement('div');
+    d.className = 'rv';
+    d.textContent = String(i + 1);
+    d.addEventListener('touchstart', function (ev) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      tapThrow(RVMARK.keys[i]);
+    }, { passive: false });
+    d.addEventListener('mousedown', function (ev) { ev.preventDefault(); tapThrow(RVMARK.keys[i]); });
+    box.appendChild(d);
+    RVMARK.nodes[RVMARK.keys[i]] = d;
+  }
+}
+// retro bowl: tap the man, the ball goes there, no meter in the way
+function tapThrow(key) {
+  if (S.phase !== 'live') return;
+  const qb = ents.o_qb;
+  if (!qb || !qb.hasBall || ballState.thrown) return;
+  const tgt = ents[key];
+  if (!tgt) return;
+  const d = Math.hypot(tgt.pos.x - qb.pos.x, tgt.pos.z - qb.pos.z);
+  throwBall(tgt, clamp(d / 42, 0.16, 0.92));
+}
+function recvUI() {
+  if (!RVMARK.box) return;
+  const qb = ents.o_qb;
+  const live = S.phase === 'live' && qb && qb.hasBall && !ballState.thrown;
+  for (const k of RVMARK.keys) {
+    const n = RVMARK.nodes[k], e = ents[k];
+    if (!n) continue;
+    if (!live || !e) { n.style.display = 'none'; continue; }
+    const p = window.GRID.proj(e.pos.x, 2.25, e.pos.z);
+    if (p[2] > 1 || p[0] < -40 || p[0] > innerWidth + 40) { n.style.display = 'none'; continue; }
+    n.style.display = 'block';
+    n.style.left = p[0] + 'px';
+    n.style.top = p[1] + 'px';
+    const cov = nearestDef(e.pos);
+    n.className = 'rv' + (cov < 1.8 ? ' dim' : '');
+  }
+}
+
 let ringMesh = null;
 function targetRing() {
   if (!ringMesh) {
@@ -985,6 +1036,7 @@ function step(dt) {
   }
   resolveCollisions();
   targetRing();
+  recvUI();
   stepBall(dt);
   checkTackle();
   placeCam(dt);
@@ -1133,7 +1185,7 @@ function touchdown() {
 }
 
 // ---------------------------------------------------------------- camera
-const CAMV = { back: 5.4, h: 2.45, side: 0.35, ahead: 4.6, lookY: 1.4, fov: 52 };
+const CAMV = { back: 9.4, h: 6.6, side: 0, ahead: 10.5, lookY: 0.7, fov: 60 };
 // the camera sits off the ball's shoulder and looks AT the ball, not past it, so the
 // man carrying is big in frame and the field runs away behind him
 function placeCam(dt) {
@@ -1167,7 +1219,7 @@ function buildMenu() {
     d.onclick = function () { call.play = p; buildMenu(); };
     list.appendChild(d);
   }
-  el('hint').textContent = call.play.name + ' · ' + (call.play.form || '') + ' · stick aims';
+  el('hint').textContent = call.play.name + ' · ' + (call.play.form || '');
 }
 el('bGo').onclick = function () { S.practice = true; S.los = 70; S.down = 1; S.toGo = 10; S.score.me = 0; S.score.opp = 0; startPlay(); };
 el('bHost').onclick = function () { say('ONLINE COMING NEXT', '#ffd76a'); };
@@ -1180,6 +1232,7 @@ addEventListener('resize', function () {
 });
 
 loadRig();
+initRecvUI();
 buildMenu();
 spawnFormation();
 S.phase = 'menu';
