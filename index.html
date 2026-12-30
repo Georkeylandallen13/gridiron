@@ -60,9 +60,11 @@ canvas{display:block;position:fixed;inset:0}
   <div class="row"><button class="bt pri" id="bGo">PRACTICE</button><button class="bt sec" id="bHost">HOST</button><button class="bt sec" id="bJoin">JOIN</button></div>
   <p id="hint" style="margin-top:10px">pick a play, then SNAP</p>
 </div></div>
-<script type="importmap">{"imports":{"three":"https://unpkg.com/three@0.160.0/build/three.module.js"}}</script>
+<script type="importmap">{"imports":{"three":"https://unpkg.com/three@0.160.0/build/three.module.js","three/addons/":"https://unpkg.com/three@0.160.0/examples/jsm/"}}</script>
 <script type="module">
 import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { clone as skClone } from 'three/addons/utils/SkeletonUtils.js';
 // GRIDIRON, rebuilt from scratch.
 const Z0 = 10, Z1 = 110, HW = 26.65;
 const el = (i) => document.getElementById(i);
@@ -203,7 +205,102 @@ function goalpost(z, dir) {
 goalpost(Z1, 1); goalpost(Z0, -1);
 
 // ---------------------------------------------------------------- players
-function makePlayer(team, build) {
+// ---------------------------------------------------------------- rigged players
+// one rigged human loaded once, cloned per player. real skeleton, real mocap cycles
+const RIG = { gltf: null, ready: false, failed: false };
+const RIG_URL = 'x.glb';
+
+function loadRig() {
+  new GLTFLoader().load(RIG_URL, function (g) {
+    RIG.gltf = g;
+    RIG.ready = true;
+    // swap every player on the field onto the real rig
+    for (const k in ents) {
+      const e = ents[k];
+      scene.remove(e.group);
+      e.group = makePlayer(e.team, e.build, e.role);
+      e.group.position.set(e.pos.x, 0, e.pos.z);
+      scene.add(e.group);
+      if (S.carrier && ents[S.carrier] === e) e.hasBall = true;
+    }
+    targetRing();
+    if (ballMesh && ballMesh.parent === null && scene) scene.add(ballMesh);
+  }, undefined, function () { RIG.failed = true; });
+}
+
+function rigPlayer(team, build) {
+  const src = RIG.gltf.scene;
+  const g = new THREE.Group();
+  const body = skClone(src);
+  // normalise to a 1.88m man whatever the source units are
+  const box = new THREE.Box3().setFromObject(body);
+  const h = Math.max(0.1, box.max.y - box.min.y);
+  const k = 1.88 / h;
+  body.scale.setScalar(k);
+  body.position.y = -box.min.y * k;
+  body.traverse(function (o) {
+    if (!o.isMesh) return;
+    o.castShadow = true;
+    o.receiveShadow = false;
+    o.frustumCulled = false;
+    const mat = o.material.clone();
+    const base = team === 'o' ? 0x2f6bd6 : 0xd6533a;
+    mat.color = new THREE.Color(base);
+    mat.roughness = 0.75;
+    mat.metalness = 0.05;
+    o.material = mat;
+  });
+  g.add(body);
+
+  const wide = build === 'ol' ? 1.16 : build === 'wr' ? 0.94 : 1.02;
+  g.scale.set(wide, wide, wide);
+
+  // gear that turns a body into a football player: helmet shell, facemask, pads
+  const padMat = new THREE.MeshStandardMaterial({ color: team === 'o' ? 0x1a3a7a : 0x8c2f22, roughness: 0.45, metalness: 0.15 });
+  const steel = new THREE.MeshStandardMaterial({ color: 0xdfe4e8, roughness: 0.35, metalness: 0.7 });
+  let headBone = null, spineBone = null, handBone = null;
+  body.traverse(function (o) {
+    if (!o.isBone) return;
+    if (o.name === 'mixamorigHead') headBone = o;
+    if (o.name === 'mixamorigSpine2') spineBone = o;
+    if (o.name === 'mixamorigRightHand') handBone = o;
+  });
+  if (headBone) {
+    const helm = new THREE.Mesh(new THREE.SphereGeometry(0.145, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.72), padMat);
+    helm.scale.set(1, 1.05, 1.12);
+    helm.position.set(0, 0.05, 0.005);
+    helm.castShadow = true;
+    headBone.add(helm);
+    const mask = new THREE.Mesh(new THREE.TorusGeometry(0.075, 0.012, 6, 10, Math.PI), steel);
+    mask.position.set(0, 0.02, 0.115);
+    mask.rotation.x = Math.PI / 2;
+    headBone.add(mask);
+    const bar = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.012, 0.012), steel);
+    bar.position.set(0, 0.02, 0.135);
+    headBone.add(bar);
+  }
+  if (spineBone) {
+    const pads = new THREE.Mesh(new THREE.SphereGeometry(0.2, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.55), padMat);
+    pads.scale.set(1.25, 0.85, 1.05);
+    pads.position.set(0, 0.06, 0);
+    pads.castShadow = true;
+    spineBone.add(pads);
+  }
+
+  const mixer = new THREE.AnimationMixer(body);
+  const act = {};
+  for (const c of RIG.gltf.animations) {
+    const a = mixer.clipAction(c);
+    a.play();
+    a.setEffectiveWeight(c.name === 'idle' ? 1 : 0);
+    act[c.name] = a;
+  }
+  g.userData = { rig: true, mixer: mixer, act: act, hand: handBone, head: headBone };
+  return g;
+}
+
+function makePlayer(team, build, role) {
+  if (RIG.ready) return rigPlayer(team, build);
   const g = new THREE.Group();
   const jersey = team === 'o' ? 0x2f6bd6 : 0xd6533a;
   const pad = new THREE.MeshStandardMaterial({ color: jersey, roughness: 0.72 });
@@ -591,12 +688,28 @@ function stepEnt(e, dt, dx, dz, sprint) {
   e.speed = Math.hypot(e.vel.x, e.vel.z);
   e.group.position.set(e.pos.x, 0, e.pos.z);
   if (e.speed > 0.2) e.group.rotation.y = Math.atan2(e.vel.x, e.vel.z);
+  const ud = e.group.userData;
+  if (ud.rig && ud.mixer) {
+    // real cycles, blended on speed: stand, walk, run
+    const sp2 = e.speed;
+    const runW = clamp((sp2 - 2.9) / 3.0, 0, 1);
+    const walkW = clamp(sp2 / 2.9, 0, 1) * (1 - runW);
+    const idleW = clamp(1 - sp2 / 0.9, 0, 1);
+    const tot = runW + walkW + idleW || 1;
+    ud.act.run.setEffectiveWeight(runW / tot);
+    ud.act.walk.setEffectiveWeight(walkW / tot);
+    ud.act.idle.setEffectiveWeight(idleW / tot);
+    ud.act.run.timeScale = clamp(sp2 / 6.4, 0.7, 1.6);
+    ud.act.walk.timeScale = clamp(sp2 / 3.0, 0.65, 1.45);
+    ud.mixer.update(dt);
+    return;
+  }
   e.anim += e.speed * dt * 1.6;
   const sw = Math.sin(e.anim * 3.2) * Math.min(0.9, e.speed / 5);
-  e.group.userData.legs[0].rotation.x = sw;
-  e.group.userData.legs[1].rotation.x = -sw;
-  e.group.userData.arms[0].rotation.x = -sw * 0.8;
-  e.group.userData.arms[1].rotation.x = sw * 0.8;
+  ud.legs[0].rotation.x = sw;
+  ud.legs[1].rotation.x = -sw;
+  ud.arms[0].rotation.x = -sw * 0.8;
+  ud.arms[1].rotation.x = sw * 0.8;
 }
 
 function humanMove(e, dt) {
@@ -912,6 +1025,7 @@ addEventListener('resize', function () {
   cam.updateProjectionMatrix();
 });
 
+loadRig();
 buildMenu();
 spawnFormation();
 S.phase = 'menu';
