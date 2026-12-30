@@ -436,18 +436,83 @@ function releaseThrow() {
   throwBall(tgt, p);
 }
 
+const TARGETS = ['o_wr1', 'o_wr2', 'o_wr3', 'o_te', 'o_rb'];
+
+// who you are throwing to is your call now. stick picks him, open man only breaks
+// the tie. push up for the deep man, down for the short one
 function bestTarget() {
   const qb = ents.o_qb;
+  const aiming = Math.hypot(pin.x || 0, pin.y || 0) > 0.2;
   let best = null, bs = -1e9;
-  for (const k of ['o_wr1', 'o_wr2', 'o_wr3', 'o_te', 'o_rb']) {
+  const row = [];
+  for (const k of TARGETS) {
     const w = ents[k];
     if (!w) continue;
     const open = nearestDef(w.pos);
-    const aim = k === 'o_wr1' ? -0.55 : k === 'o_wr2' ? 0.55 : 0;
-    const s = open * 2.1 - Math.abs((w.pos.x / 22) - aim) * 6 + (w.pos.z - S.los) * 0.35;
-    if (s > bs) { bs = s; best = w; }
+    const dx = w.pos.x - qb.pos.x, dz = w.pos.z - qb.pos.z;
+    const len = Math.hypot(dx, dz) || 1;
+    let s = open * 1.6;
+    if (aiming) {
+      // lateral match: how close his line is to where the stick points
+      s -= Math.abs(dx / len - (pin.x || 0)) * 11;
+      // depth: up the stick wants the man further downfield
+      s += (dz / len) * (pin.y || 0) * 8;
+    } else {
+      s += dz * 0.3;
+    }
+    row.push([w, s, dz]);
+  }
+  if (aiming) {
+    // depth is judged against the other men, not the raw distance downfield
+    let sum = 0;
+    for (const r of row) sum += r[2];
+    const mean = sum / (row.length || 1);
+    for (const r of row) {
+      r[1] += ((r[2] - mean) / 12) * (pin.y || 0) * 7;
+      r[0]._s = r[1];
+    }
+  }
+  for (const r of row) {
+    const sc = r[0]._s !== undefined ? r[0]._s : r[1];
+    if (sc > bs) { bs = sc; best = r[0]; }
   }
   return best;
+}
+
+let ringMesh = null;
+function targetRing() {
+  if (!ringMesh) {
+    ringMesh = new THREE.Mesh(new THREE.RingGeometry(0.75, 0.95, 20),
+      new THREE.MeshBasicMaterial({ color: 0x5ce1ff, transparent: true, opacity: 0.85, side: THREE.DoubleSide }));
+    ringMesh.rotation.x = -Math.PI / 2;
+    scene.add(ringMesh);
+  }
+  const qb = ents.o_qb;
+  const on = S.phase === 'live' && qb && qb.hasBall && !ballState.thrown;
+  ringMesh.visible = !!on;
+  if (!on) return;
+  const t = bestTarget();
+  if (!t) { ringMesh.visible = false; return; }
+  ringMesh.position.set(t.pos.x, 0.06, t.pos.z);
+  const near = nearestDef(t.pos);
+  ringMesh.material.color.setHex(near < 1.8 ? 0xff8a5a : near < 3.4 ? 0xffd76a : 0x5ce1ff);
+}
+
+// a defender in the flight lane can jump the throw, the tighter the lane the worse
+function laneRisk(from, to) {
+  let risk = 0;
+  const vx = to.x - from.x, vz = to.z - from.z;
+  const L2 = vx * vx + vz * vz || 1;
+  for (const k in ents) {
+    if (k.indexOf('d_') !== 0) continue;
+    const d = ents[k];
+    const t = clamp(((d.pos.x - from.x) * vx + (d.pos.z - from.z) * vz) / L2, 0, 1);
+    if (t < 0.12) continue;
+    const px = from.x + vx * t, pz = from.z + vz * t;
+    const gap = Math.hypot(d.pos.x - px, d.pos.z - pz);
+    if (gap < 2.4) risk += (2.4 - gap) * (0.6 + 0.8 * t);
+  }
+  return risk;
 }
 function nearestDef(p) {
   let n = 99;
@@ -477,10 +542,24 @@ function throwBall(tgt, power) {
     1.5,
     tgt.pos.z + tgt.vel.z * lead + (Math.random() - 0.5) * spread
   );
-  ballState.t = 0;
-  ballState.dur = lead;
-  ballState.qual = clamp(1 - err * 5, 0, 1);
-  say(err < 0.07 ? 'PERFECT' : power < ideal ? 'EARLY' : 'LATE', err < 0.07 ? '#7ff0a8' : '#ffb27a');
+  // two throws off the same button: a light charge is a bullet on a rope, a
+  // heavy one is a lob. a lob clears bodies but takes longer to arrive
+  const lob = power > 0.55;
+  ballState.arc = lob ? 1.1 + power * 2.4 : 0.55;
+  if (lob) ballState.dur = lead * 1.35;
+
+  // pressure on the thrower costs accuracy
+  const press = nearestDef(qb.pos);
+  const pressPen = press < 3 ? (3 - press) * 0.16 : 0;
+  ballState.qual = clamp(1 - err * 5 - pressPen, 0, 1);
+
+  // lane read, taken at the moment of release
+  ballState.risk = laneRisk(qb.pos, ballState.to);
+  // a lob goes over the underneath man, a bullet does not
+  if (lob) ballState.risk *= 0.45;
+
+  say((lob ? 'LOB' : 'BULLET') + ' ' + (err < 0.07 ? 'PERFECT' : power < ideal ? 'EARLY' : 'LATE'),
+    err < 0.07 ? '#7ff0a8' : '#ffb27a');
   el('bAct').textContent = 'SNAP';
 }
 
@@ -651,6 +730,7 @@ function step(dt) {
     }
   }
   resolveCollisions();
+  targetRing();
   stepBall(dt);
   checkTackle();
   placeCam(dt);
@@ -687,7 +767,7 @@ function stepBall(dt) {
     ballState.t += dt;
     const u = clamp(ballState.t / ballState.dur, 0, 1);
     ballMesh.position.lerpVectors(ballState.from, ballState.to, u);
-    ballMesh.position.y += Math.sin(u * Math.PI) * 1.6;
+    ballMesh.position.y += Math.sin(u * Math.PI) * (ballState.arc || 1.2);
     if (u >= 1) resolveCatch();
   }
 }
@@ -701,6 +781,7 @@ function resolveCatch() {
   // the meter decides. a good throw is caught even in traffic, a bad one is not
   let pCatch = (dis < 2.4 ? 0.62 : dis < 4 ? 0.3 : 0.06) + 0.34 * (ballState.qual || 0);
   pCatch -= cov < 1.2 ? 0.22 : cov < 2.4 ? 0.08 : 0;
+  pCatch -= Math.min(0.3, (ballState.risk || 0) * 0.05);
   pCatch = clamp(pCatch, 0.05, 0.94);
   if (Math.random() < pCatch) {
     tgt.hasBall = true;
@@ -709,7 +790,8 @@ function resolveCatch() {
     say('CAUGHT', '#7ff0a8');
     if (tgt.pos.z >= Z1 - 1) { touchdown(); return; }
   } else {
-    if (Math.random() < 0.18 && cov >= 1.6) {
+    const pickOdds = 0.1 + Math.min(0.55, (ballState.risk || 0) * 0.07) + (cov < 1.6 ? 0.25 : 0);
+    if (Math.random() < pickOdds) {
       say('INTERCEPTED', '#8fbaff');
       endPlay(S.los, false, 'INT');
       return;
@@ -818,7 +900,7 @@ function buildMenu() {
     d.onclick = function () { call.play = p; buildMenu(); };
     list.appendChild(d);
   }
-  el('hint').textContent = call.play.name + ' · ' + (call.play.form || '');
+  el('hint').textContent = call.play.name + ' · ' + (call.play.form || '') + ' · stick aims';
 }
 el('bGo').onclick = function () { S.practice = true; S.los = 70; S.down = 1; S.toGo = 10; S.score.me = 0; S.score.opp = 0; startPlay(); };
 el('bHost').onclick = function () { say('ONLINE COMING NEXT', '#ffd76a'); };
@@ -836,6 +918,6 @@ S.phase = 'menu';
 placeCam(0.016);
 requestAnimationFrame(tick);
 
-window.GRID = { S, ents, call, startPlay, snap, step, throwBall, bestTarget, PLAYBOOK,
+window.GRID = { S, ents, call, startPlay, snap, step, throwBall, bestTarget, PLAYBOOK, pin, laneRisk, ballState,
   setCall: function (c, n) { call.cat = c; call.play = PLAYBOOK[c][n || 0]; } };
 </script></body></html>
